@@ -321,7 +321,7 @@ table.dtbl .z { color: var(--muted); }
 
 
 /* ---- Purchase orders tab */
-.po-run { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.po-run { grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); }
 .po-subhead { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; margin-bottom: 10px; }
 .po-subhead h3 { margin: 0; }
 .po-partq { height: 34px; width: min(320px, 100%); padding: 0 10px; background: var(--surface); border: 1px solid var(--line2); border-radius: 6px; font-size: 14px; color: var(--ink); }
@@ -381,7 +381,7 @@ table.po-lines .w-qty { width: 90px; } table.po-lines .w-rate { width: 110px; } 
 .po-pct i { display: block; height: 8px; border-radius: 4px; background: var(--track); overflow: hidden; }
 .po-pct i b { display: block; height: 100%; background: var(--bar); }
 .po-pct.over i b { background: #c0392b; }
-@media (max-width: 900px) { .po-run { grid-template-columns: repeat(2, 1fr); } .po-run > div:nth-child(odd) { border-left: 0; } .po-run > div:nth-child(n+3) { border-top: 1px solid var(--line); } }
+@media (max-width: 900px) { .po-run { grid-auto-flow: row; grid-template-columns: repeat(2, 1fr); } .po-run > div:nth-child(odd) { border-left: 0; } .po-run > div:nth-child(n+3) { border-top: 1px solid var(--line); } }
 @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .po-badge.cancelled { background: #4a1f1a; color: #f5b7b1; } }
 .po-inv-po > select { min-width: 360px; }
 table.po-inv-rows { table-layout: fixed; min-width: 1000px; }
@@ -3498,11 +3498,10 @@ function renderPo() {
     '<div><b class="num">' + poRs(B.used) + '</b><span>Utilised</span><small>parts supplied · ' + pct(poPct(B.used, B.budget)) + ' of budget' + (B.noPo ? ' · incl. ' + poRs(B.noPo) + ' GRN without PO' : '') + (Math.abs(B.overPo) >= 100 ? ' · billed ' + poRs(Math.abs(B.overPo)) + (B.overPo > 0 ? ' above' : ' below') + ' PO rates' : '') + (B.tyres.used || B.tyres.pendingVal ? ' · ' + [...B.tyres.kinds].sort().reverse().join(' and ') + ' excluded (own budget): ' + poRs(B.tyres.used) + ' supplied, ' + poRs(B.tyres.pendingVal) + ' pending' : '') + '</small></div>' +
     '<div><b' + neg(bal) + '>' + poRs(bal) + '</b><span>Balance budget</span><small>budget − utilised</small></div>' +
     '<div><b class="num">' + poRs(B.pendingVal) + '</b><span>Pending supply</span><small>on open POs, not yet supplied</small></div>' +
-    (B.transit.length ? '<div><b class="num">' + poRs(B.transitPaise) + '</b><span>In transit</span><small>' + B.transit.length + ' invoices, GRN not received · taxable value, not in utilised' + (PO_IN_TRANSIT_AT ? ' · tracker read ' + new Date(PO_IN_TRANSIT_AT).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' }) : '') + '</small></div>' : '') +
-    '<div><b' + neg(free) + '>' + poRs(free) + '</b><span>' + (free < 0 ? 'Over-committed' : 'Free to put on new POs') + '</span><small>budget − utilised − pending</small></div>';
-  const base = Math.max(B.budget, B.committed, 1), w = v => (100 * Math.max(0, v) / base).toFixed(2) + '%';
-  $('#po-meter').innerHTML = '<i class="u" style="width:' + w(Math.min(B.used, B.budget)) + '" title="Utilised"></i><i class="p" style="width:' + w(Math.min(B.pendingVal, Math.max(0, B.budget - B.used))) + '" title="Pending supply"></i><i class="x" style="width:' + w(B.committed - B.budget) + '" title="Over budget"></i>';
-  $('#po-budget-note').innerHTML = '<span class="po-legend"><span><i style="background:var(--bar)"></i>Utilised</span><span><i style="background:#9cc2ef"></i>Pending supply</span>' + (B.committed > B.budget ? '<span><i style="background:#c0392b"></i>Over budget</span>' : '') + '<span>' + (ready ? n0(B.n) + ' POs in this budget' + (B.month && !poState.month ? ' (current month; pick a PO month to see another)' : '') : 'Load the shared register to see the budget.') + '</span></span>';
+    (B.transit.length ? '<div><b class="num">' + poRs(B.transitPaise) + '</b><span>In transit</span><small>' + B.transit.length + ' invoices, GRN not received · taxable value, not in utilised' + (PO_IN_TRANSIT_AT ? ' · tracker read ' + new Date(PO_IN_TRANSIT_AT).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' }) : '') + '</small></div>' : '');   // "Free to put on new POs / Over-committed" card removed on request (30 Nov 2026)
+  const base = Math.max(B.budget, 1), w = v => (100 * Math.max(0, v) / base).toFixed(2) + '%';
+  $('#po-meter').innerHTML = '<i class="u" style="width:' + w(Math.min(B.used, B.budget)) + '" title="Utilised"></i><i class="p" style="width:' + w(Math.min(B.pendingVal, Math.max(0, B.budget - B.used))) + '" title="Pending supply"></i>';
+  $('#po-budget-note').innerHTML = '<span class="po-legend"><span><i style="background:var(--bar)"></i>Utilised</span><span><i style="background:#9cc2ef"></i>Pending supply</span>' + '<span>' + (ready ? n0(B.n) + ' POs in this budget' + (B.month && !poState.month ? ' (current month; pick a PO month to see another)' : '') : 'Load the shared register to see the budget.') + '</span></span>';
   // filters
   const months = [...new Set(poState.rows.map(p => p.date.slice(0, 7)))].sort().reverse();
   if (poState.month && !months.includes(poState.month)) months.unshift(poState.month);
