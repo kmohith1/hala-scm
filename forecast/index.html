@@ -786,7 +786,7 @@ table.po-inv-rows select { margin-bottom: 4px; }
       <label class="fld">Budget covers<select id="po-b-scope"><option value="overall">All POs together</option><option value="month">Each PO month separately</option></select></label>
       <label class="fld">Count PO values<select id="po-b-basis"><option value="excl">Excluding GST (pre-GST)</option><option value="incl">Including GST</option></select></label>
       <label class="fld">Budget period starts<input id="po-b-from" type="month" autocomplete="off"></label>
-      <p class="note">POs dated before this month (and their GRN) are hidden from the tab and kept out of the budget. Nothing is deleted. Shared with everyone who uses this register.</p>
+      <p class="note">POs dated and due before this month (and GRN before it) are hidden from the tab and kept out of the budget. Nothing is deleted. Shared with everyone who uses this register.</p>
       <p class="po-err" role="alert" id="po-b-error"></p>
       <div class="tools po-dfoot"><button type="submit" class="btn po-primary" id="po-b-save">Save</button></div>
     </form>
@@ -3069,7 +3069,7 @@ async function poLoad() {
     poState.aliases = al && al.v && typeof al.v === 'object' ? al.v : {};
     poState.allRows = got.filter(x => x !== set && x !== al).map(x => poDecode(x.f.Name, x.v, x.f.ETag, x.f.TimeLastModified));
     poState.settings = set && set.v && set.v.kind === 'po-settings' ? { ...PO_DEFAULT, ...set.v } : { ...PO_DEFAULT };
-    const from = poFrom(); poState.rows = poState.allRows.filter(p => !from || p.date.slice(0, 7) >= from);
+    const from = poFrom(); poState.rows = poState.allRows.filter(p => !from || (p.due || p.date).slice(0, 7) >= from);   // a PO raised late in the month for next month's supply (due date in the period) stays in
     if (poState.month && from && poState.month < from) poState.month = '';
     poState.ready = true; poState.loaded = true; poState.refreshed = Date.now();
   } catch (e) { if (e.status === 404) { poState.ready = false; poState.loaded = true; poState.error = 'The shared PO register has not been created yet. Use "Create shared PO register".'; } else poState.error = e.message; }
@@ -3425,7 +3425,7 @@ function poAuto() {
     for (const l of po.lines) slots.push({ po, l, vk, city: poCityKey(l.city), left: Math.max(0, l.qty - (have.get(l.id) || 0)) });
   }
   const live = poState.rows.filter(p => p.status !== 'Cancelled'), firstMonth = [live.length ? live.map(p => p.date.slice(0, 7)).sort()[0] : '9999', poFrom()].sort().pop();
-  const invs = [...GRN.records].filter(r => !GRN_IGNORE_INVOICES.has(poKey(r.invoice))).sort((a, b) => a.date.localeCompare(b.date) || a.record - b.record);
+  const fromM = poFrom(), invs = [...GRN.records].filter(r => !GRN_IGNORE_INVOICES.has(poKey(r.invoice)) && !(fromM && r.date.slice(0, 7) < fromM)).sort((a, b) => a.date.localeCompare(b.date) || a.record - b.record);
   for (const inv of invs) {
     const ivk = poVendorKey(inv.vendor);
     (inv.lines || []).forEach((gl, i) => {
