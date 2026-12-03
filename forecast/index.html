@@ -785,7 +785,8 @@ table.po-inv-rows select { margin-bottom: 4px; }
       <label class="fld">Budget (₹)<input id="po-b-amount" inputmode="decimal" required autocomplete="off"></label>
       <label class="fld">Budget covers<select id="po-b-scope"><option value="overall">All POs together</option><option value="month">Each PO month separately</option></select></label>
       <label class="fld">Count PO values<select id="po-b-basis"><option value="excl">Excluding GST (pre-GST)</option><option value="incl">Including GST</option></select></label>
-      <p class="note">Shared with everyone who uses this register.</p>
+      <label class="fld">Budget period starts<input id="po-b-from" type="month" autocomplete="off"></label>
+      <p class="note">POs dated before this month (and their GRN) are hidden from the tab and kept out of the budget. Nothing is deleted. Shared with everyone who uses this register.</p>
       <p class="po-err" role="alert" id="po-b-error"></p>
       <div class="tools po-dfoot"><button type="submit" class="btn po-primary" id="po-b-save">Save</button></div>
     </form>
@@ -2976,9 +2977,11 @@ function bindNotes() {
 // ===== PO register start
 // ---------- Purchase orders and budget, shared through the Hala Fleet Ops site (same Microsoft sign-in as Shipments and Notes).
 // Utilised = value of parts supplied against PO lines; it comes off the budget. Pending = ordered on open POs, not yet supplied.
-const PO_DEFAULT = { version: 1, kind: 'po-settings', budgetPaise: 600000000, scope: 'overall', basis: 'excl' };   // ₹60,00,000, pre-GST
+const PO_DEFAULT = { version: 1, kind: 'po-settings', budgetPaise: 600000000, scope: 'overall', basis: 'excl', from: '2026-12' };   // ₹60,00,000, pre-GST; budget period starts Dec 2026
+// POs dated before the budget period start (and GRN / in-transit invoices before it) stay in SharePoint but are left out of the tab
+const poFrom = () => /^\d{4}-\d{2}$/.test(poState.settings.from || '') ? poState.settings.from : '';
 const PO_STATUS = ['Open', 'Closed', 'Cancelled'];
-const poState = { rows: [], settings: { ...PO_DEFAULT }, settingsRow: null, ready: false, loaded: false, loading: false, busy: false, error: '', message: '', refreshed: null,
+const poState = { rows: [], allRows: [], settings: { ...PO_DEFAULT }, settingsRow: null, ready: false, loaded: false, loading: false, busy: false, error: '', message: '', refreshed: null,
   by: 'city', month: '', city: '', vendor: '', status: '', q: '', partQ: '', open: null, sumOpen: null, sumPartOpen: null, sort: ['val', -1], npBy: 'city', npSort: 'val', npOpen: null, edit: null, supply: null, supplyWarned: '', imp: { kind: 'po', plan: null }, user: null, confirm: null, aliases: {} };
 const poNorm = s => String(s == null ? '' : s).normalize('NFKC').trim().replace(/\s+/g, ' ');
 const poKey = s => poNorm(s).toUpperCase();
@@ -3064,8 +3067,10 @@ async function poLoad() {
     const got = await poPool(files, 8, async f => ({ f, v: await poReq(poFile(f.Name) + '/$value', { json: true }) }));
     const set = got.find(x => x.f.Name === PO_SETTINGS_FILE), al = got.find(x => x.f.Name === PO_ALIAS_FILE);
     poState.aliases = al && al.v && typeof al.v === 'object' ? al.v : {};
-    poState.rows = got.filter(x => x !== set && x !== al).map(x => poDecode(x.f.Name, x.v, x.f.ETag, x.f.TimeLastModified));
+    poState.allRows = got.filter(x => x !== set && x !== al).map(x => poDecode(x.f.Name, x.v, x.f.ETag, x.f.TimeLastModified));
     poState.settings = set && set.v && set.v.kind === 'po-settings' ? { ...PO_DEFAULT, ...set.v } : { ...PO_DEFAULT };
+    const from = poFrom(); poState.rows = poState.allRows.filter(p => !from || p.date.slice(0, 7) >= from);
+    if (poState.month && from && poState.month < from) poState.month = '';
     poState.ready = true; poState.loaded = true; poState.refreshed = Date.now();
   } catch (e) { if (e.status === 404) { poState.ready = false; poState.loaded = true; poState.error = 'The shared PO register has not been created yet. Use "Create shared PO register".'; } else poState.error = e.message; }
   finally { poState.loading = false; renderPo(); }
@@ -3158,7 +3163,8 @@ fetch('in-transit.json?t=' + Date.now(), { cache: 'no-store' }).then(r => r.ok ?
 }).catch(() => {});
 function poInTransit() {
   const recs = (typeof GRN !== 'undefined' && GRN && GRN.records) || [];
-  return PO_IN_TRANSIT.filter(t => !recs.some(r => new RegExp('(^|[^A-Z0-9])' + t.inv + '([^0-9]|$)').test(String(r.invoice || '').toUpperCase()) && String(r.vendor || '').toUpperCase().includes(t.vendor.split(' ')[0].toUpperCase())));
+  const from = poFrom();
+  return PO_IN_TRANSIT.filter(t => !(from && t.date && t.date.slice(0, 7) < from)).filter(t => !recs.some(r => new RegExp('(^|[^A-Z0-9])' + t.inv + '([^0-9]|$)').test(String(r.invoice || '').toUpperCase()) && String(r.vendor || '').toUpperCase().includes(t.vendor.split(' ')[0].toUpperCase())));
 }
 function poBudget() {
   const s = poState.settings, month = s.scope === 'month' ? (poState.month || poCurMonth()) : '';
@@ -3418,7 +3424,7 @@ function poAuto() {
     for (const r of po.receipts) if (r.grn) have.set(r.line, (have.get(r.line) || 0) + r.qty);
     for (const l of po.lines) slots.push({ po, l, vk, city: poCityKey(l.city), left: Math.max(0, l.qty - (have.get(l.id) || 0)) });
   }
-  const live = poState.rows.filter(p => p.status !== 'Cancelled'), firstMonth = live.length ? live.map(p => p.date.slice(0, 7)).sort()[0] : '9999';
+  const live = poState.rows.filter(p => p.status !== 'Cancelled'), firstMonth = [live.length ? live.map(p => p.date.slice(0, 7)).sort()[0] : '9999', poFrom()].sort().pop();
   const invs = [...GRN.records].filter(r => !GRN_IGNORE_INVOICES.has(poKey(r.invoice))).sort((a, b) => a.date.localeCompare(b.date) || a.record - b.record);
   for (const inv of invs) {
     const ivk = poVendorKey(inv.vendor);
@@ -3483,7 +3489,8 @@ function renderPo() {
   const s = poState.settings, ready = poState.ready;
   $('#po-shared').textContent = ready ? 'Shared with Hala Fleet Ops · last loaded ' + shipTime(poState.refreshed) : 'Shared Hala workspace · Microsoft sign-in required';
   const open = poState.rows.filter(p => p.status === 'Open').length;
-  $('#po-count').textContent = ready ? n0(poState.rows.length) + ' POs · ' + n0(open) + ' open' : '';
+  const hid = poState.allRows.length - poState.rows.length;
+  $('#po-count').textContent = ready ? n0(poState.rows.length) + ' POs · ' + n0(open) + ' open' + (hid ? ' · ' + n0(hid) + ' before ' + grnMonthLabel(poFrom()) + ' hidden' : '') : '';
   $('#po-error').hidden = !poState.error; $('#po-error').textContent = poState.error;
   $('#po-message').hidden = !poState.message; $('#po-message').textContent = poState.message;
   $('#po-setup').hidden = ready || !poState.loaded; $('#po-setup').disabled = poState.busy || poState.loading;
@@ -3492,7 +3499,7 @@ function renderPo() {
   // budget
   const B = poBudget(), bal = B.budget - B.used, free = B.budget - B.committed;
   const scope = B.month ? grnMonthLabel(B.month) + ' POs' : 'all POs';
-  $('#po-budget-label').textContent = 'Spares budget ' + poRs(B.budget) + (s.scope === 'month' ? ' a month' : '') + ' · ' + poBasisLabel() + ' · excl. tyres and keyfobs';
+  $('#po-budget-label').textContent = 'Spares budget ' + poRs(B.budget) + (s.scope === 'month' ? ' a month' : poFrom() ? ' from ' + grnMonthLabel(poFrom()) : '') + ' · ' + poBasisLabel() + ' · excl. tyres and keyfobs';
   const neg = v => v < 0 ? ' class="num neg"' : ' class="num"';
   $('#po-run').innerHTML = '<div><b class="num">' + poRs(B.budget) + '</b><span>Budget</span><small>' + esc(scope) + ' · ' + poBasisLabel() + '</small></div>' +
     '<div><b class="num">' + poRs(B.used) + '</b><span>Utilised</span><small>parts supplied · ' + pct(poPct(B.used, B.budget)) + ' of budget' + (B.noPo ? ' · incl. ' + poRs(B.noPo) + ' GRN without PO' : '') + (Math.abs(B.overPo) >= 100 ? ' · billed ' + poRs(Math.abs(B.overPo)) + (B.overPo > 0 ? ' above' : ' below') + ' PO rates' : '') + (B.tyres.used || B.tyres.pendingVal ? ' · ' + [...B.tyres.kinds].sort().reverse().join(' and ') + ' excluded (own budget): ' + poRs(B.tyres.used) + ' supplied, ' + poRs(B.tyres.pendingVal) + ' pending' : '') + '</small></div>' +
@@ -3643,8 +3650,8 @@ function poFormValue() {
   const no = poNorm($('#po-f-no').value), vendor = poNorm($('#po-f-vendor').value), date = $('#po-f-date').value, due = $('#po-f-due').value, errs = [];
   if (!no) errs.push('Enter the PO number.'); if (!vendor) errs.push('Enter the vendor.'); if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) errs.push('Enter the PO date.');
   if (due && due < date) errs.push('Expected date is before the PO date.');
-  if (!poState.edit.id && poState.rows.some(p => poKey(p.po) === poKey(no))) errs.push('PO ' + no + ' is already in the register. Open it to edit.');
-  if (poState.edit.id && poState.rows.some(p => p.id !== poState.edit.id && poKey(p.po) === poKey(no))) errs.push('Another PO already has number ' + no + '.');
+  if (!poState.edit.id && poState.allRows.some(p => poKey(p.po) === poKey(no))) errs.push('PO ' + no + ' is already in the register. Open it to edit.');
+  if (poState.edit.id && poState.allRows.some(p => p.id !== poState.edit.id && poKey(p.po) === poKey(no))) errs.push('Another PO already has number ' + no + '.');
   const lines = [], seen = new Set();
   $$('#po-f-lines tbody tr').forEach((tr, i) => {
     const l = poReadLine(tr);
@@ -3775,7 +3782,7 @@ function poPlanPo(rows) {
     G.rows.push(line);
   });
   const items = [...groups.values()].map(G => {
-    const exists = poState.rows.some(p => poKey(p.po) === poKey(G.po));
+    const exists = poState.allRows.some(p => poKey(p.po) === poKey(G.po));
     const val = G.lines.reduce((s, l) => s + Math.round(l.qty * l.ratePaise * (poState.settings.basis === 'excl' ? 1 : (100 + l.gst) / 100)), 0);
     return { ...G, exists, val };
   });
@@ -3855,21 +3862,21 @@ async function poImport() {
   }, P.kind === 'po' ? 'Imported POs from CSV.' : 'Imported supplies from CSV.');
   P.todo = P.items.filter(i => !(i.exists || i.dup || i.done)).length;
   $('#po-i-error').textContent = ok ? n0(done) + (P.kind === 'po' ? ' POs created.' : ' supplies recorded.') : poState.error + ' ' + n0(done) + ' were saved before the error; import the same file again to finish (saved rows are skipped).';
-  if (!ok && P.kind === 'po') P.items.forEach(i => { if (!i.done) i.exists = poState.rows.some(p => poKey(p.po) === poKey(i.po)); });
+  if (!ok && P.kind === 'po') P.items.forEach(i => { if (!i.done) i.exists = poState.allRows.some(p => poKey(p.po) === poKey(i.po)); });
   poRenderImport();
 }
 
 // ---------- settings, confirm, CSV out
 function poOpenSettings() {
   const s = poState.settings;
-  $('#po-b-amount').value = (s.budgetPaise / 100).toFixed(0); $('#po-b-scope').value = s.scope; $('#po-b-basis').value = s.basis; $('#po-b-error').textContent = ''; $('#po-b-save').disabled = false;
+  $('#po-b-amount').value = (s.budgetPaise / 100).toFixed(0); $('#po-b-scope').value = s.scope; $('#po-b-basis').value = s.basis; $('#po-b-from').value = poFrom(); $('#po-b-error').textContent = ''; $('#po-b-save').disabled = false;
   $('#po-settings-dialog').showModal();
 }
 async function poSaveSettings(e) {
   e.preventDefault(); if (poState.busy) return;
   const amt = poNum($('#po-b-amount').value);
   if (!(amt > 0 && amt < 1e10) || !/^\d+(\.\d{1,2})?$/.test(String(amt))) { $('#po-b-error').textContent = 'Enter the budget in rupees, e.g. 6000000 for ₹60 lakh.'; return; }
-  const by = await poWho(), value = { ...PO_DEFAULT, budgetPaise: Math.round(amt * 100), scope: $('#po-b-scope').value, basis: $('#po-b-basis').value, updatedAt: new Date().toISOString(), updatedBy: by };
+  const by = await poWho(), value = { ...PO_DEFAULT, budgetPaise: Math.round(amt * 100), scope: $('#po-b-scope').value, basis: $('#po-b-basis').value, from: /^\d{4}-\d{2}$/.test($('#po-b-from').value) ? $('#po-b-from').value : '', updatedAt: new Date().toISOString(), updatedBy: by };
   $('#po-b-save').disabled = true;
   const ok = await poRun(async () => {
     await poReq(poFolder() + "/Files/add(url='" + PO_SETTINGS_FILE + "',overwrite=true)", { body: JSON.stringify(value) });
@@ -3954,7 +3961,7 @@ function bindPo() {
     return '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#eef2f7;padding:16px 0;font-family:Segoe UI,Arial,sans-serif;color:#1f2a37;"><tr><td align="center"><table role="presentation" width="640" cellpadding="0" cellspacing="0" style="width:640px;background:#ffffff;border-radius:8px;border:1px solid #d9e1ec;">' +
       '<tr><td bgcolor="#D6E4F7" style="background:#D6E4F7;padding:22px 28px;color:#10243E;border-left:6px solid #10243E;"><p style="margin:0;font-size:12px;letter-spacing:1.5px;color:#3a5a8c;"><font color="#3a5a8c" size="2">HALA MOBILITY · SUPPLY CHAIN</font></p><p style="margin:6px 0 0;font-size:22px;font-weight:600;color:#10243E;"><font color="#10243E" size="5"><b>Spares inventory budget update</b></font></p><p style="margin:6px 0 0;font-size:13px;color:#3a5a8c;"><font color="#3a5a8c" size="2">' + day + ' · as of ' + tm + ' IST · ' + poBasisLabel() + '</font></p></td></tr>' +
       '<tr><td style="padding:22px 28px 8px;font-size:14px;line-height:1.5;">Hi all,<br>Please find today\'s spares budget position. Tyres and keyfobs run on their own budget and are not included.</td></tr>' +
-      '<tr><td style="padding:12px 24px 4px;"><table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr>' + tile('#eaf1fb', '#4a6285', '#10243E', '#6b7f9e', 'Budget', poRs(B.budget), 'all POs together') + tile('#e6f5ec', '#2f6b4a', '#176b3f', '#4d8a69', 'Utilised', poRs(B.used), n1(u) + '% of budget') + tile(bal < 0 ? '#fdecea' : '#fff4e0', '#8a5a00', bal < 0 ? '#c0392b' : '#a86500', '#a8803a', 'Balance', poRs(bal), '&nbsp;') + '</tr></table></td></tr>' +
+      '<tr><td style="padding:12px 24px 4px;"><table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr>' + tile('#eaf1fb', '#4a6285', '#10243E', '#6b7f9e', 'Budget', poRs(B.budget), poFrom() ? 'POs from ' + grnMonthLabel(poFrom()) : 'all POs together') + tile('#e6f5ec', '#2f6b4a', '#176b3f', '#4d8a69', 'Utilised', poRs(B.used), n1(u) + '% of budget') + tile(bal < 0 ? '#fdecea' : '#fff4e0', '#8a5a00', bal < 0 ? '#c0392b' : '#a86500', '#a8803a', 'Balance', poRs(bal), '&nbsp;') + '</tr></table></td></tr>' +
       '<tr><td style="padding:14px 28px 4px;"><div style="font-size:12px;color:#4a5a70;margin-bottom:6px;font-weight:600;">Budget used</div><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#e3e8ef;"><tr>' + bar(u, '#1e9e5a') + bar(pn, '#f2b84b') + bar(fr, '#cfd6e0') + '</tr></table><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-top:6px;font-size:11px;color:#4a5a70;"><tr><td><span style="color:#1e9e5a;">■</span> Utilised ' + poRs(B.used) + '</td><td align="center"><span style="color:#f2b84b;">■</span> Pending supply ' + poRs(B.pendingVal) + '</td><td align="right"><span style="color:#cfd6e0;">■</span> Free ' + poRs(Math.max(0, free)) + '</td></tr></table></td></tr>' +
       '<tr><td style="padding:18px 28px 6px;font-size:15px;font-weight:600;color:#10243E;">PO commitments</td></tr><tr><td style="padding:0 28px;"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="font-size:13px;border-collapse:collapse;"><tr><td bgcolor="#D6E4F7" style="background:#D6E4F7;padding:9px 12px;color:#10243E;"><font color="#10243E"><b>Item</b></font></td><td align="right" bgcolor="#D6E4F7" style="background:#D6E4F7;padding:9px 12px;color:#10243E;"><font color="#10243E"><b>Value</b></font></td></tr>' +
       row('Open POs (' + open + ') – total PO value', poRs(openVal), 'font-weight:600;', false) + row('Utilised – parts supplied', poRs(B.used), 'color:#176b3f;font-weight:600;', true) + (B.noPo ? row('&nbsp;&nbsp;of which GRN received without a PO line', poRs(B.noPo), '', false) : '') + (Math.abs(B.overPo) >= 100 ? row('&nbsp;&nbsp;of which billed ' + (B.overPo > 0 ? 'above' : 'below') + ' PO rates', poRs(Math.abs(B.overPo)), 'color:' + (B.overPo > 0 ? '#c0392b' : '#176b3f') + ';', false) : '') + row('Pending supply on open POs', poRs(B.pendingVal), 'color:#a86500;font-weight:600;', true) + (B.transit.length ? row('In transit – invoiced, GRN not yet received', poRs(B.transitPaise), 'color:#1f5fbf;font-weight:600;', false) : '') + row(free < 0 ? 'Over-committed' : 'Free to put on new POs', poRs(free), 'color:' + (free < B.budget * 0.05 ? '#c0392b' : '#176b3f') + ';font-weight:700;', false) +
